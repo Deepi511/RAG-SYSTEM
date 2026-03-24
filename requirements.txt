@@ -1,0 +1,32 @@
+# Core
+ollama>=0.2.0
+chromadb>=0.5.0
+sentence-transformers>=3.0.0
+rank-bm25>=0.2.2
+
+# Document Ingestion
+pypdf>=4.0.0
+markdown>=3.6
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+trafilatura>=1.9.0
+
+# Cross-Encoder Re-ranking
+transformers>=4.40.0
+torch>=2.2.0
+
+# Evaluation
+ragas>=0.1.14
+datasets>=2.19.0
+
+# Dashboard
+streamlit>=1.35.0
+plotly>=5.22.0
+pandas>=2.2.0
+
+# Utilities
+python-dotenv>=1.0.0
+pydantic>=2.7.0
+loguru>=0.7.2
+tqdm>=4.66.0
+numpy>=1.26.0
