@@ -8,7 +8,7 @@ from typing import List, Tuple, Dict
 from loguru import logger
 
 from ingestion.document_loader import Document
-from config import CROSS_ENCODER_MODEL, RERANK_TOP_K
+from config import CROSS_ENCODER_MODEL, CROSS_ENCODER_REVISION, RERANK_TOP_K
 
 
 class ReRankerAgent:
@@ -26,7 +26,8 @@ class ReRankerAgent:
     def __init__(self, model_name: str = CROSS_ENCODER_MODEL):
         from sentence_transformers import CrossEncoder
         logger.info(f"Loading cross-encoder: {model_name}")
-        self.model = CrossEncoder(model_name, max_length=512)
+        revision = CROSS_ENCODER_REVISION if model_name == CROSS_ENCODER_MODEL else None
+        self.model = CrossEncoder(model_name, max_length=512, revision=revision)
         logger.success("Re-Ranker Agent ready.")
 
     def rerank(

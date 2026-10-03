@@ -16,13 +16,13 @@ from rag_pipeline import RAGPipeline
 
 
 def cmd_ingest(args):
-    pipeline = RAGPipeline(evaluate=True)
+    pipeline = RAGPipeline(evaluate=False)
     n = pipeline.ingest(args.sources)
     print(f"\n✅ Indexed {n} document chunks.")
 
 
 def cmd_query(args):
-    pipeline = RAGPipeline(evaluate=True)
+    pipeline = RAGPipeline(evaluate=False)
     result = pipeline.query(args.question)
     result.print_summary()
 
@@ -32,7 +32,7 @@ def cmd_interactive(args):
     print("\n🔍 RAG System — Interactive Mode")
     print("Type your question and press Enter. Type 'quit' to exit.\n")
 
-    pipeline = RAGPipeline(evaluate=True)
+    pipeline = RAGPipeline(evaluate=False)
 
     if args.sources:
         print(f"Ingesting {len(args.sources)} source(s)...")
@@ -104,7 +104,7 @@ def cmd_demo(args):
         ),
     ]
 
-    pipeline = RAGPipeline(evaluate=True)
+    pipeline = RAGPipeline(evaluate=False)
     pipeline.ingest_documents(sample_docs)
 
     questions = [

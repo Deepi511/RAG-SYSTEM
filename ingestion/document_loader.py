@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import re
-import uuid
+import hashlib
 import requests
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -34,6 +34,8 @@ def chunk_text(text: str, chunk_size: int = 512, overlap: int = 64) -> List[str]
     Split text into overlapping chunks by character count.
     Tries to break at sentence boundaries when possible.
     """
+    if chunk_size <= 0 or overlap < 0 or overlap >= chunk_size:
+        raise ValueError("chunk_size must be positive and overlap must be smaller than chunk_size")
     text = re.sub(r"\s+", " ", text).strip()
     chunks, start = [], 0
 
@@ -42,16 +44,24 @@ def chunk_text(text: str, chunk_size: int = 512, overlap: int = 64) -> List[str]
 
         # Try to snap to sentence boundary within last 100 chars
         if end < len(text):
-            boundary = text.rfind(". ", start + chunk_size - 100, end)
-            if boundary != -1:
+            boundary = text.rfind(". ", max(start + 1, end - 100), end)
+            if boundary != -1 and boundary + 1 > start + overlap:
                 end = boundary + 1  # include the period
 
         chunk = text[start:end].strip()
         if chunk:
             chunks.append(chunk)
+        if end == len(text):
+            break
         start = end - overlap  # slide window with overlap
 
     return chunks
+
+
+def _document_id(source: str, section: str, text: str) -> str:
+    """Stable IDs make repeated ingestion of unchanged content idempotent."""
+    key = f"{source}\0{section}\0{text}".encode("utf-8")
+    return hashlib.sha256(key).hexdigest()
 
 
 # ─── PDF Loader ───────────────────────────────────────────────────────────────
@@ -65,34 +75,16 @@ def load_pdf(filepath: str | Path, chunk_size: int = 512, overlap: int = 64) -> 
 
     path = Path(filepath)
     reader = PdfReader(str(path))
-    full_text = ""
-    page_map = []  # track which page each char came from
-
-    for page_num, page in enumerate(reader.pages, 1):
-        page_text = page.extract_text() or ""
-        page_map.append((len(full_text), page_num))
-        full_text += page_text + "\n"
-
-    def get_page(char_pos: int) -> int:
-        page = 1
-        for start, pnum in page_map:
-            if char_pos >= start:
-                page = pnum
-        return page
-
-    chunks = chunk_text(full_text, chunk_size, overlap)
     documents = []
-    pos = 0
-    for chunk in chunks:
-        doc = Document(
-            doc_id=str(uuid.uuid4()),
-            text=chunk,
-            source=str(path),
-            source_type="pdf",
-            metadata={"filename": path.name, "page": get_page(pos)},
-        )
-        documents.append(doc)
-        pos += len(chunk)
+    for page_num, page in enumerate(reader.pages, 1):
+        for i, chunk in enumerate(chunk_text(page.extract_text() or "", chunk_size, overlap)):
+            documents.append(Document(
+                doc_id=_document_id(str(path), f"page:{page_num}:chunk:{i}", chunk),
+                text=chunk,
+                source=str(path),
+                source_type="pdf",
+                metadata={"filename": path.name, "page": page_num, "chunk_index": i},
+            ))
 
     logger.info(f"PDF '{path.name}': {len(reader.pages)} pages → {len(documents)} chunks")
     return documents
@@ -128,7 +120,7 @@ def load_text_file(filepath: str | Path, chunk_size: int = 512, overlap: int = 6
     source_type = "markdown" if path.suffix.lower() == ".md" else "text"
     documents = [
         Document(
-            doc_id=str(uuid.uuid4()),
+            doc_id=_document_id(str(path), f"chunk:{i}", chunk),
             text=chunk,
             source=str(path),
             source_type=source_type,
@@ -175,7 +167,7 @@ def load_url(url: str, chunk_size: int = 512, overlap: int = 64) -> List[Documen
     chunks = chunk_text(text, chunk_size, overlap)
     documents = [
         Document(
-            doc_id=str(uuid.uuid4()),
+            doc_id=_document_id(url, f"chunk:{i}", chunk),
             text=chunk,
             source=url,
             source_type="web",

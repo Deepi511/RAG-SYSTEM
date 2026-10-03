@@ -1,0 +1,4 @@
+-r requirements.txt
+ragas>=0.1.14
+datasets>=2.19.0
+langchain-community>=0.2.0

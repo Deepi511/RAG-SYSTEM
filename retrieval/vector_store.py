@@ -13,7 +13,7 @@ from loguru import logger
 from ingestion.document_loader import Document
 from config import (
     CHROMA_DIR, CHROMA_COLLECTION_NAME,
-    EMBEDDING_MODEL, VECTOR_TOP_K,
+    EMBEDDING_MODEL, EMBEDDING_REVISION, VECTOR_TOP_K,
 )
 
 
@@ -45,31 +45,22 @@ class VectorStore:
         )
 
         logger.info(f"Loading embedding model: {embedding_model}")
-        self.embedder = SentenceTransformer(embedding_model)
+        revision = EMBEDDING_REVISION if embedding_model == EMBEDDING_MODEL else None
+        self.embedder = SentenceTransformer(embedding_model, revision=revision)
         logger.success(f"VectorStore ready. Collection '{collection_name}' has {self.collection.count()} docs.")
 
     # ─── Indexing ─────────────────────────────────────────────────────────────
 
     def add_documents(self, documents: List[Document], batch_size: int = 64) -> None:
-        """
-        Embed and upsert documents into ChromaDB.
-        Skips documents already present (by doc_id).
-        """
+        """Embed and upsert documents into ChromaDB by document ID."""
         if not documents:
             logger.warning("No documents to add.")
             return
 
-        existing_ids = set(self.collection.get(include=[])["ids"])
-        new_docs = [d for d in documents if d.doc_id not in existing_ids]
+        logger.info(f"Indexing {len(documents)} documents in batches of {batch_size}...")
 
-        if not new_docs:
-            logger.info("All documents already indexed. Skipping.")
-            return
-
-        logger.info(f"Indexing {len(new_docs)} new documents in batches of {batch_size}...")
-
-        for i in range(0, len(new_docs), batch_size):
-            batch = new_docs[i : i + batch_size]
+        for i in range(0, len(documents), batch_size):
+            batch = documents[i : i + batch_size]
             texts = [d.text for d in batch]
             embeddings = self.embedder.encode(texts, show_progress_bar=False).tolist()
 
@@ -81,13 +72,13 @@ class VectorStore:
             )
             logger.debug(f"  Upserted batch {i // batch_size + 1}")
 
-        logger.success(f"Indexed {len(new_docs)} documents. Total in store: {self.collection.count()}")
+        logger.success(f"Indexed {len(documents)} documents. Total in store: {self.collection.count()}")
 
     def clear(self) -> None:
         """Delete all documents from the collection."""
-        self.client.delete_collection(CHROMA_COLLECTION_NAME)
+        self.client.delete_collection(self.collection.name)
         self.collection = self.client.get_or_create_collection(
-            name=CHROMA_COLLECTION_NAME,
+            name=self.collection.name,
             metadata={"hnsw:space": "cosine"},
         )
         logger.warning("Vector store cleared.")
@@ -106,13 +97,16 @@ class VectorStore:
         Returns:
             List of (Document, cosine_similarity_score) tuples, sorted descending.
         """
+        if self.collection.count() == 0 or top_k <= 0:
+            return []
+
         query_embedding = self.embedder.encode([query], show_progress_bar=False).tolist()
 
         results = self.collection.query(
             query_embeddings=query_embedding,
-            n_results=min(top_k, self.collection.count() or 1),
+            n_results=min(top_k, self.collection.count()),
             where=where,
-            include=["documents", "metadatas", "distances", "embeddings"],
+            include=["documents", "metadatas", "distances"],
         )
 
         docs_and_scores: List[Tuple[Document, float]] = []
@@ -137,3 +131,7 @@ class VectorStore:
 
     def count(self) -> int:
         return self.collection.count()
+
+    def delete_source(self, source: str) -> None:
+        """Remove all chunks for one source from the vector collection."""
+        self.collection.delete(where={"source": source})

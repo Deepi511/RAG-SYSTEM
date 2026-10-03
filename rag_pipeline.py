@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import time
+from pathlib import Path
 from typing import List, Optional
 from dataclasses import dataclass
 
@@ -17,7 +18,7 @@ from agents.query_router_agent import QueryRouterAgent
 from agents.reranker_agent import ReRankerAgent
 from agents.answer_generator_agent import AnswerGeneratorAgent, GeneratedAnswer
 from agents.evaluation_agent import EvaluationAgent, EvaluationResult
-from utils.ollama_client import OllamaClient
+from utils.llm_client import create_llm_client
 
 
 @dataclass
@@ -28,6 +29,7 @@ class PipelineResult:
     evaluation: EvaluationResult
     config: QueryConfig
     pipeline_latency: float
+    metrics_enabled: bool = False
 
     def print_summary(self):
         print("\n" + "═" * 70)
@@ -42,8 +44,9 @@ class PipelineResult:
         r = self.evaluation.retrieval
         g = self.evaluation.generation
         o = self.evaluation.operational
-        print(f"    Retrieval  → P@k={r.precision_at_k:.3f} | Recall={r.recall_at_k:.3f} | MRR={r.mrr:.3f}")
-        print(f"    Generation → Faithfulness={g.faithfulness:.3f} | Relevancy={g.answer_relevancy:.3f}")
+        if self.metrics_enabled:
+            print(f"    Retrieval  → P@k={r.precision_at_k:.3f} | Recall={r.recall_at_k:.3f} | MRR={r.mrr:.3f}")
+            print(f"    Generation → Faithfulness={g.faithfulness:.3f} | Relevancy={g.answer_relevancy:.3f}")
         print(f"    Ops        → Latency={o.latency_seconds:.2f}s | Tokens≈{o.token_usage}")
         print(f"    Query Type → {self.config.query_type} | α={self.config.alpha}, β={self.config.beta}")
         print("═" * 70 + "\n")
@@ -74,15 +77,15 @@ class RAGPipeline:
         result.print_summary()
     """
 
-    def __init__(self, evaluate: bool = True):
+    def __init__(self, evaluate: bool = False, cache_dir: Path | None = None):
         logger.info("Initializing RAG Pipeline...")
 
         # ── LLM ───────────────────────────────────────────────────────────────
-        self.llm = OllamaClient()
+        self.llm = create_llm_client()
 
         # ── Retrieval ─────────────────────────────────────────────────────────
-        self.vector_store = VectorStore()
-        self.bm25 = BM25Retriever()
+        self.vector_store = VectorStore(persist_dir=cache_dir / "chroma_db") if cache_dir else VectorStore()
+        self.bm25 = BM25Retriever(index_path=cache_dir / "bm25_index.pkl") if cache_dir else BM25Retriever()
         self.hybrid_retriever = HybridRetriever(self.bm25, self.vector_store)
 
         # ── Agents ────────────────────────────────────────────────────────────
@@ -115,6 +118,10 @@ class RAGPipeline:
             logger.warning("No documents loaded. Check your source paths.")
             return 0
 
+        # Replace previous versions of these sources so changed files and URLs
+        # do not leave stale chunks in the indexes.
+        for source in {doc.source for doc in documents}:
+            self.hybrid_retriever.delete_source(source)
         self.hybrid_retriever.add_documents(documents)
         logger.success(f"Ingested and indexed {len(documents)} document chunks.")
         return len(documents)
@@ -122,6 +129,14 @@ class RAGPipeline:
     def ingest_documents(self, documents: List[Document]) -> None:
         """Directly index pre-loaded Document objects."""
         self.hybrid_retriever.add_documents(documents)
+
+    def list_sources(self) -> List[dict]:
+        """List indexed sources with chunk counts."""
+        return self.hybrid_retriever.list_sources()
+
+    def delete_source(self, source: str) -> int:
+        """Remove a source from both retrieval indexes."""
+        return self.hybrid_retriever.delete_source(source)
 
     # ─── Query ────────────────────────────────────────────────────────────────
 
@@ -180,6 +195,7 @@ class RAGPipeline:
             evaluation=eval_result,
             config=config,
             pipeline_latency=round(latency, 3),
+            metrics_enabled=self._evaluate,
         )
 
     def get_metrics_summary(self) -> dict:

@@ -1,461 +1,189 @@
-# dashboard/app.py
-# Streamlit metrics dashboard for the RAG system.
-# Run with: streamlit run dashboard/app.py
+"""Local Streamlit workspace. Run: streamlit run dashboard/app.py."""
 
 from __future__ import annotations
-import sys
-import json
-import time
-from pathlib import Path
 
-# Add parent to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import sys
+from pathlib import Path
+from urllib.parse import urlparse
 
 import streamlit as st
-import plotly.graph_objects as go
-import plotly.express as px
-import pandas as pd
 
-from config import METRICS_LOG
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# ─── Page Config ──────────────────────────────────────────────────────────────
-
-st.set_page_config(
-    page_title="RAG System Dashboard",
-    page_icon="🔍",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
-
-# ─── Custom CSS ───────────────────────────────────────────────────────────────
-
-st.markdown("""
-<style>
-    .main-header {
-        font-size: 2.2rem;
-        font-weight: 700;
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        margin-bottom: 0.2rem;
-    }
-    .sub-header {
-        color: #666;
-        font-size: 0.95rem;
-        margin-bottom: 2rem;
-    }
-    .metric-card {
-        background: linear-gradient(135deg, #f8f9ff 0%, #f0f2ff 100%);
-        border: 1px solid #e0e4ff;
-        border-radius: 12px;
-        padding: 1.2rem 1.5rem;
-        text-align: center;
-        margin-bottom: 1rem;
-    }
-    .metric-value {
-        font-size: 2rem;
-        font-weight: 700;
-        color: #4c6ef5;
-    }
-    .metric-label {
-        font-size: 0.85rem;
-        color: #888;
-        margin-top: 0.2rem;
-    }
-    .status-good { color: #22c55e; font-weight: 600; }
-    .status-warn { color: #f59e0b; font-weight: 600; }
-    .status-bad  { color: #ef4444; font-weight: 600; }
-    .section-title {
-        font-size: 1.1rem;
-        font-weight: 600;
-        color: #333;
-        border-left: 4px solid #667eea;
-        padding-left: 0.8rem;
-        margin: 1.5rem 0 1rem;
-    }
-    .query-box {
-        background: #f8f9ff;
-        border: 1px solid #e0e4ff;
-        border-radius: 8px;
-        padding: 1rem;
-        margin-bottom: 0.8rem;
-    }
-    div[data-testid="stMetric"] {
-        background: #f8f9ff;
-        border: 1px solid #e0e4ff;
-        border-radius: 10px;
-        padding: 1rem;
-    }
-</style>
-""", unsafe_allow_html=True)
+from config import LLM_PROVIDER, GROQ_MODEL, OLLAMA_MODEL
+from utils.llm_status import get_llm_status
+from ingestion.storage import MAX_UPLOAD_BYTES, remove_managed_file, store_upload
 
 
-# ─── Data Loading ─────────────────────────────────────────────────────────────
-
-@st.cache_data(ttl=10)
-def load_metrics() -> list[dict]:
-    log_path = Path(METRICS_LOG)
-    if not log_path.exists():
-        return []
-    try:
-        with open(log_path) as f:
-            return json.load(f)
-    except Exception:
-        return []
-
-
-def to_df(history: list[dict]) -> pd.DataFrame:
-    rows = []
-    for h in history:
-        rows.append({
-            "query": h.get("query", "")[:60],
-            "timestamp": h.get("timestamp", 0),
-            "precision_at_k": h["retrieval"].get("precision_at_k", 0),
-            "recall_at_k": h["retrieval"].get("recall_at_k", 0),
-            "mrr": h["retrieval"].get("mrr", 0),
-            "faithfulness": h["generation"].get("faithfulness", 0),
-            "answer_relevancy": h["generation"].get("answer_relevancy", 0),
-            "context_utilization": h["generation"].get("context_utilization", 0),
-            "latency": h["operational"].get("latency_seconds", 0),
-            "tokens": h["operational"].get("token_usage", 0),
-            "query_type": h["operational"].get("query_type", "unknown"),
-            "citation_ok": h["generation"].get("citation_compliance", True),
-        })
-    df = pd.DataFrame(rows)
-    if not df.empty:
-        df["time"] = pd.to_datetime(df["timestamp"], unit="s")
-        df["query_num"] = range(1, len(df) + 1)
-    return df
+st.set_page_config(page_title="Atlas | Document Q&A", page_icon="📚", layout="wide")
+st.markdown("""<style>
+    .stApp { background: #f6f8fc; color: #14213d; }
+    .block-container { max-width: 1180px; padding-top: 2rem; }
+    [data-testid="stSidebar"] { background: #101b35; }
+    [data-testid="stSidebar"] * { color: #eaf0ff; }
+    [data-testid="stSidebar"] button { color: #14213d; }
+    h1, h2, h3 { color: #14213d; letter-spacing: -.025em; }
+    .hero { padding: 1.4rem 1.6rem; border-radius: 20px; background: linear-gradient(120deg,#172a55,#3156a6); color: white; margin-bottom: 1.4rem; }
+    .hero h1 { color: white; margin: 0; font-size: 2rem; }
+    .hero p { color: #dbe7ff; margin: .45rem 0 0; }
+    .eyebrow { text-transform: uppercase; letter-spacing: .13em; font-size: .72rem; font-weight: 700; color: #a9c6ff; }
+    div[data-testid="stMetric"], div[data-testid="stChatMessage"] { background: white; border: 1px solid #e5eaf4; border-radius: 14px; }
+    </style>""", unsafe_allow_html=True)
 
 
-# ─── Sidebar ──────────────────────────────────────────────────────────────────
-
-with st.sidebar:
-    st.markdown("### ⚙️ RAG System")
-    st.markdown("---")
-
-    # Live Query Section
-    st.markdown("#### 🔍 Run a Query")
-
-    query_input = st.text_area("Enter your question:", height=100, placeholder="What is the refund policy?")
-
-    if st.button("🚀 Submit Query", type="primary", use_container_width=True):
-        if query_input.strip():
-            with st.spinner("Running pipeline..."):
-                try:
-                    sys.path.insert(0, str(Path(__file__).parent.parent))
-                    from rag_pipeline import RAGPipeline
-                    if "pipeline" not in st.session_state:
-                        st.session_state.pipeline = RAGPipeline()
-                    result = st.session_state.pipeline.query(query_input.strip())
-                    st.session_state.last_result = result
-                    st.success("Done!")
-                except Exception as e:
-                    st.error(f"Pipeline error: {e}")
-        else:
-            st.warning("Please enter a question.")
-
-    st.markdown("---")
-
-    # Ingest Section
-    st.markdown("#### 📄 Ingest Documents")
-    uploaded = st.file_uploader("Upload PDF/TXT/MD", type=["pdf", "txt", "md"], accept_multiple_files=True)
-    url_input = st.text_input("Or enter a URL:")
-
-    if st.button("📥 Ingest", use_container_width=True):
-        sources = []
-        if uploaded:
-            import tempfile, os
-            for f in uploaded:
-                suffix = Path(f.name).suffix
-                with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-                    tmp.write(f.read())
-                    sources.append(tmp.name)
-        if url_input.strip():
-            sources.append(url_input.strip())
-
-        if sources:
-            try:
-                from rag_pipeline import RAGPipeline
-                if "pipeline" not in st.session_state:
-                    st.session_state.pipeline = RAGPipeline()
-                n = st.session_state.pipeline.ingest(sources)
-                st.success(f"Ingested {n} chunks!")
-            except Exception as e:
-                st.error(f"Ingestion error: {e}")
-        else:
-            st.warning("Provide files or a URL.")
-
-    st.markdown("---")
-    if st.button("🔄 Refresh Metrics", use_container_width=True):
-        st.cache_data.clear()
-        st.rerun()
+def pipeline():
+    if "pipeline" not in st.session_state:
+        from rag_pipeline import RAGPipeline
+        st.session_state.pipeline = RAGPipeline(evaluate=False)
+    return st.session_state.pipeline
 
 
-# ─── Main Content ─────────────────────────────────────────────────────────────
+def llm_status() -> bool:
+    return get_llm_status()["model_available"]
 
-st.markdown('<div class="main-header">🔍 RAG System Dashboard</div>', unsafe_allow_html=True)
-st.markdown('<div class="sub-header">Multi-Agent • Hybrid Retrieval • Cross-Encoder Re-Ranking • RAGAS Evaluation</div>', unsafe_allow_html=True)
 
-# ── Last Query Result ─────────────────────────────────────────────────────────
+def display_source(source: str) -> str:
+    if source.startswith(("http://", "https://")):
+        parsed = urlparse(source)
+        return f"{parsed.netloc}{parsed.path or '/'}"
+    return Path(source).name
 
-if "last_result" in st.session_state:
-    result = st.session_state.last_result
-    st.markdown('<div class="section-title">📋 Latest Query Result</div>', unsafe_allow_html=True)
 
-    with st.expander("📝 Answer & Sources", expanded=True):
-        st.markdown(f"**Query:** {result.query}")
-        st.markdown("**Answer:**")
-        st.markdown(f"> {result.answer.answer}")
-
-        if result.answer.sources:
-            st.markdown("**Sources:**")
-            for i, src in enumerate(result.answer.sources, 1):
-                st.markdown(f"- `[Doc {i}]` **{src['source']}** — _{src['snippet']}_")
-
-    # Quick metrics row
-    r = result.evaluation.retrieval
-    g = result.evaluation.generation
-    o = result.evaluation.operational
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Query Type", result.config.query_type.upper())
-    c2.metric("Faithfulness", f"{g.faithfulness:.2f}")
-    c3.metric("P@k", f"{r.precision_at_k:.2f}")
-    c4.metric("Latency", f"{o.latency_seconds:.2f}s")
-    c5.metric("Citations ✓", "✅" if g.citation_compliance else "❌")
-
-    st.divider()
-
-# ── Historical Metrics ────────────────────────────────────────────────────────
-
-history = load_metrics()
-df = to_df(history)
-
-if df.empty:
-    st.info("📊 No query metrics logged yet. Submit a query using the sidebar to get started!")
-    st.stop()
-
-# ── KPI Cards ─────────────────────────────────────────────────────────────────
-
-st.markdown('<div class="section-title">📊 Overall Performance (All Queries)</div>', unsafe_allow_html=True)
-
-avg_faith = df["faithfulness"].mean()
-avg_rel = df["answer_relevancy"].mean()
-avg_prec = df["precision_at_k"].mean()
-avg_mrr = df["mrr"].mean()
-avg_latency = df["latency"].mean()
-citation_rate = df["citation_ok"].mean() * 100
-
-k1, k2, k3, k4, k5, k6 = st.columns(6)
-
-def color_metric(val, good=0.7, warn=0.4):
-    if val >= good: return "status-good"
-    elif val >= warn: return "status-warn"
-    return "status-bad"
-
-k1.metric("Total Queries", len(df), help="Number of queries evaluated")
-k2.metric("Avg Faithfulness", f"{avg_faith:.3f}", help="RAGAS/heuristic faithfulness score (0–1)")
-k3.metric("Avg Relevancy", f"{avg_rel:.3f}", help="Answer relevancy to the query (0–1)")
-k4.metric("Avg Precision@k", f"{avg_prec:.3f}", help="Fraction of retrieved docs that are relevant")
-k5.metric("Avg MRR", f"{avg_mrr:.3f}", help="Mean Reciprocal Rank of first relevant doc")
-k6.metric("Citation Rate", f"{citation_rate:.0f}%", help="% queries with citation-compliant answers")
-
-st.divider()
-
-# ── Charts Row 1: Generation Metrics ─────────────────────────────────────────
-
-st.markdown('<div class="section-title">🤖 Generation Metrics Over Time</div>', unsafe_allow_html=True)
-
-col1, col2 = st.columns(2)
-
-with col1:
-    fig = go.Figure()
-    fig.add_trace(go.Scatter(
-        x=df["query_num"], y=df["faithfulness"],
-        name="Faithfulness", line=dict(color="#667eea", width=2.5),
-        mode="lines+markers", marker=dict(size=7),
-    ))
-    fig.add_trace(go.Scatter(
-        x=df["query_num"], y=df["answer_relevancy"],
-        name="Answer Relevancy", line=dict(color="#f093fb", width=2.5),
-        mode="lines+markers", marker=dict(size=7),
-    ))
-    fig.add_trace(go.Scatter(
-        x=df["query_num"], y=df["context_utilization"],
-        name="Context Utilization", line=dict(color="#4facfe", width=2.5),
-        mode="lines+markers", marker=dict(size=7),
-    ))
-    fig.add_hline(y=0.7, line_dash="dot", line_color="#22c55e", annotation_text="Good threshold")
-    fig.update_layout(
-        title="Generation Quality Scores",
-        xaxis_title="Query #", yaxis_title="Score (0–1)",
-        yaxis=dict(range=[0, 1.05]),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        height=350, margin=dict(t=60, b=40),
-        plot_bgcolor="#fafbff", paper_bgcolor="white",
-    )
-    st.plotly_chart(fig, use_container_width=True)
-
-with col2:
-    # Radar chart of average metrics
-    categories = ["Faithfulness", "Answer Relevancy", "Context Util", "Precision@k", "Recall@k", "MRR"]
-    values = [
-        df["faithfulness"].mean(),
-        df["answer_relevancy"].mean(),
-        df["context_utilization"].mean(),
-        df["precision_at_k"].mean(),
-        df["recall_at_k"].mean(),
-        df["mrr"].mean(),
-    ]
-    fig_radar = go.Figure(go.Scatterpolar(
-        r=values + [values[0]],
-        theta=categories + [categories[0]],
-        fill="toself",
-        line_color="#667eea",
-        fillcolor="rgba(102,126,234,0.2)",
-        name="Avg Performance",
-    ))
-    fig_radar.update_layout(
-        polar=dict(radialaxis=dict(visible=True, range=[0, 1])),
-        title="Performance Radar (Averages)",
-        height=350, margin=dict(t=60, b=40),
-        paper_bgcolor="white",
-    )
-    st.plotly_chart(fig_radar, use_container_width=True)
-
-# ── Charts Row 2: Retrieval Metrics ──────────────────────────────────────────
-
-st.markdown('<div class="section-title">🔎 Retrieval Metrics</div>', unsafe_allow_html=True)
-
-col3, col4 = st.columns(2)
-
-with col3:
-    fig2 = go.Figure()
-    fig2.add_trace(go.Bar(
-        x=df["query_num"], y=df["precision_at_k"],
-        name="Precision@k", marker_color="#667eea", opacity=0.85,
-    ))
-    fig2.add_trace(go.Bar(
-        x=df["query_num"], y=df["recall_at_k"],
-        name="Recall@k", marker_color="#f093fb", opacity=0.85,
-    ))
-    fig2.add_trace(go.Bar(
-        x=df["query_num"], y=df["mrr"],
-        name="MRR", marker_color="#4facfe", opacity=0.85,
-    ))
-    fig2.update_layout(
-        title="Retrieval Metrics per Query",
-        xaxis_title="Query #", yaxis_title="Score",
-        yaxis=dict(range=[0, 1.05]),
-        barmode="group",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        height=320, margin=dict(t=60, b=40),
-        plot_bgcolor="#fafbff", paper_bgcolor="white",
-    )
-    st.plotly_chart(fig2, use_container_width=True)
-
-with col4:
-    # Query type distribution
-    type_counts = df["query_type"].value_counts().reset_index()
-    type_counts.columns = ["type", "count"]
-    color_map = {"factual": "#667eea", "semantic": "#f093fb", "analytical": "#4facfe", "unknown": "#94a3b8"}
-    fig3 = px.pie(
-        type_counts, values="count", names="type",
-        title="Query Type Distribution",
-        color="type", color_discrete_map=color_map,
-        hole=0.45,
-    )
-    fig3.update_traces(textposition="outside", textinfo="percent+label")
-    fig3.update_layout(height=320, margin=dict(t=60, b=40), paper_bgcolor="white")
-    st.plotly_chart(fig3, use_container_width=True)
-
-# ── Charts Row 3: Operational ─────────────────────────────────────────────────
-
-st.markdown('<div class="section-title">⚡ Operational Metrics</div>', unsafe_allow_html=True)
-
-col5, col6 = st.columns(2)
-
-with col5:
-    fig4 = go.Figure()
-    fig4.add_trace(go.Scatter(
-        x=df["query_num"], y=df["latency"],
-        name="Latency (s)", mode="lines+markers",
-        line=dict(color="#f59e0b", width=2.5),
-        marker=dict(size=8),
-        fill="tozeroy", fillcolor="rgba(245,158,11,0.1)",
-    ))
-    avg_lat = df["latency"].mean()
-    fig4.add_hline(
-        y=avg_lat, line_dash="dash", line_color="#f59e0b",
-        annotation_text=f"Avg: {avg_lat:.2f}s",
-    )
-    fig4.update_layout(
-        title="Pipeline Latency per Query",
-        xaxis_title="Query #", yaxis_title="Seconds",
-        height=300, margin=dict(t=60, b=40),
-        plot_bgcolor="#fafbff", paper_bgcolor="white",
-    )
-    st.plotly_chart(fig4, use_container_width=True)
-
-with col6:
-    fig5 = go.Figure()
-    fig5.add_trace(go.Bar(
-        x=df["query_num"], y=df["tokens"],
-        marker=dict(
-            color=df["tokens"],
-            colorscale="Purples",
-            showscale=True,
-            colorbar=dict(title="Tokens"),
-        ),
-        name="Token Usage",
-    ))
-    fig5.update_layout(
-        title="Token Usage per Query",
-        xaxis_title="Query #", yaxis_title="Approx Tokens",
-        height=300, margin=dict(t=60, b=40),
-        plot_bgcolor="#fafbff", paper_bgcolor="white",
-    )
-    st.plotly_chart(fig5, use_container_width=True)
-
-# ── Query History Table ───────────────────────────────────────────────────────
-
-st.markdown('<div class="section-title">📋 Query History</div>', unsafe_allow_html=True)
-
-display_df = df[[
-    "query_num", "query", "query_type", "faithfulness",
-    "answer_relevancy", "precision_at_k", "mrr", "latency", "tokens", "citation_ok"
-]].rename(columns={
-    "query_num": "#",
-    "query_type": "Type",
-    "faithfulness": "Faith.",
-    "answer_relevancy": "Relevancy",
-    "precision_at_k": "P@k",
-    "mrr": "MRR",
-    "latency": "Latency(s)",
-    "tokens": "Tokens",
-    "citation_ok": "Citations✓",
-})
-
-st.dataframe(
-    display_df.style.background_gradient(
-        subset=["Faith.", "Relevancy", "P@k", "MRR"], cmap="Blues"
-    ).format({
-        "Faith.": "{:.3f}",
-        "Relevancy": "{:.3f}",
-        "P@k": "{:.3f}",
-        "MRR": "{:.3f}",
-        "Latency(s)": "{:.2f}",
-    }),
-    use_container_width=True,
-    height=300,
-)
-
-# ── Footer ────────────────────────────────────────────────────────────────────
-
-st.divider()
 st.markdown(
-    "<center style='color:#aaa; font-size:0.8rem;'>"
-    "RAG System · Ollama llama3.1:8b · ChromaDB · BM25 + Vector Hybrid · Cross-Encoder Re-Ranking · RAGAS"
-    "</center>",
+    "<div class='hero'><div class='eyebrow'>Local document intelligence</div>"
+    "<h1>Ask your documents</h1>"
+    "<p>Upload reference material, ask a question, and inspect the passages behind each answer.</p></div>",
     unsafe_allow_html=True,
 )
+
+with st.sidebar:
+    st.markdown("## 📚 Atlas")
+    st.caption("Your local document workspace")
+    if llm_status():
+        model = GROQ_MODEL if LLM_PROVIDER == "groq" else OLLAMA_MODEL
+        st.success(f"{LLM_PROVIDER.title()} ready · {model}")
+    else:
+        st.warning("Check GROQ_API_KEY and GROQ_MODEL in .env." if LLM_PROVIDER == "groq"
+                   else f"Start Ollama and pull {OLLAMA_MODEL} to ask questions.")
+    st.divider()
+    st.markdown("### Quick start")
+    st.markdown("1. Add documents in **Library**.\n2. Ask a question in **Chat**.\n3. Open a source to check the answer.")
+    if st.button("Reload local indexes", use_container_width=True):
+        st.session_state.pop("pipeline", None)
+        st.rerun()
+    st.caption("PDF · Markdown · Text · Web pages")
+
+chat_tab, library_tab, activity_tab = st.tabs(["💬 Chat", "📂 Library", "📈 Activity"])
+
+with library_tab:
+    st.subheader("Document library")
+    st.caption("Re-adding a source replaces its previous indexed version.")
+    left, right = st.columns([2, 1])
+    with left:
+        uploads = st.file_uploader("Upload documents", type=["pdf", "md", "txt"], accept_multiple_files=True)
+    with right:
+        url = st.text_input("Add a public web page", placeholder="https://example.com/guide")
+    if st.button("Add to library", type="primary", disabled=not uploads and not url.strip()):
+        try:
+            active_pipeline = pipeline()
+            sources = []
+            for item in uploads or []:
+                if item.size > MAX_UPLOAD_BYTES:
+                    raise ValueError(f"{item.name} exceeds the 20 MB upload limit.")
+                sources.append(store_upload(item.name, item.getvalue()))
+            if url.strip():
+                parsed = urlparse(url.strip())
+                if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                    raise ValueError("Enter a complete http or https URL.")
+                sources.append(url.strip())
+            sources = list(dict.fromkeys(sources))
+            with st.spinner("Extracting and indexing content…"):
+                chunks = active_pipeline.ingest(sources)
+            if chunks:
+                st.success(f"Indexed {chunks} chunks from {len(sources)} source(s).")
+            else:
+                st.warning("No text was extracted. Scanned PDFs need OCR before indexing.")
+        except Exception as exc:
+            st.error(f"Could not add source: {exc}")
+    try:
+        with st.spinner("Opening library…"):
+            items = pipeline().list_sources()
+    except Exception as exc:
+        items = []
+        st.error(f"Could not open the document index: {exc}")
+    st.markdown(f"### Indexed sources ({len(items)})")
+    if not items:
+        st.info("Your library is empty. Upload a document or add a web page to begin.")
+    for item in items:
+        with st.container(border=True):
+            name_col, action_col = st.columns([5, 1])
+            name_col.markdown(f"**{display_source(item['source'])}**")
+            name_col.caption(f"{item['source_type'].upper()} · {item['chunks']} chunks · {item['source']}")
+            if action_col.button("Remove", key=f"remove:{item['source']}"):
+                try:
+                    pipeline().delete_source(item["source"])
+                    remove_managed_file(item["source"])
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Could not remove source: {exc}")
+
+with chat_tab:
+    try:
+        source_count = len(pipeline().list_sources())
+    except Exception:
+        source_count = 0
+    st.caption(f"Searching {source_count} indexed source(s). Answers include numbered source references.")
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    if not st.session_state.messages:
+        st.info("Start with a question about your library, such as “Summarize the return policy.”")
+    for message in st.session_state.messages:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            if message.get("citation_check") is False:
+                st.warning("Citation check did not pass. Verify this answer against the source passages.")
+            for i, source in enumerate(message.get("sources", []), 1):
+                with st.expander(f"[Doc {i}] {display_source(source['source'])}"):
+                    page = source.get("metadata", {}).get("page")
+                    st.caption(f"{source['source']}" + (f" · page {page}" if page else ""))
+                    st.write(source.get("text", source["snippet"]))
+    question = st.chat_input("Ask a question about your documents")
+    if question:
+        if not source_count:
+            st.warning("Add a source in the Library tab first.")
+        elif not llm_status():
+            st.warning("The configured LLM is unavailable. Check your provider settings in .env.")
+        else:
+            st.session_state.messages.append({"role": "user", "content": question})
+            try:
+                with st.spinner("Finding evidence and writing an answer…"):
+                    result = pipeline().query(question)
+                st.session_state.messages.append({
+                    "role": "assistant", "content": result.answer.answer,
+                    "sources": result.answer.sources,
+                    "citation_check": result.answer.citation_compliant,
+                })
+                st.session_state.setdefault("activity", []).append({
+                    "question": question,
+                    "latency_s": result.pipeline_latency,
+                    "sources": len(result.answer.sources),
+                    "citation_check": result.answer.citation_compliant,
+                    "answered": result.answer.is_sufficient,
+                    "query_type": result.config.query_type,
+                })
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Could not answer the question: {exc}")
+
+with activity_tab:
+    st.subheader("Session activity")
+    st.caption("Operational results from this browser session. Citation checks do not prove that a claim is supported by its source.")
+    activity = st.session_state.get("activity", [])
+    if not activity:
+        st.info("Ask a question to see activity here.")
+    else:
+        a, b, c = st.columns(3)
+        a.metric("Questions", len(activity))
+        b.metric("Average response", f"{sum(row['latency_s'] for row in activity) / len(activity):.1f}s")
+        c.metric("Citations checked", f"{sum(row['citation_check'] for row in activity)}/{len(activity)}")
+        st.dataframe(activity[::-1], use_container_width=True, hide_index=True)

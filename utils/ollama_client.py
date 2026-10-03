@@ -48,6 +48,21 @@ class OllamaClient:
                 "Make sure Ollama is running: `ollama serve`"
             )
 
+    def _raise_for_status(self, response: requests.Response) -> None:
+        """Include Ollama's useful error detail in failures shown to callers."""
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as exc:
+            try:
+                detail = response.json().get("error", "")
+            except (ValueError, AttributeError):
+                detail = ""
+            if detail:
+                if "more system memory" in detail.lower():
+                    detail += " Free memory or configure a smaller OLLAMA_MODEL."
+                raise RuntimeError(f"Ollama model '{self.model}' could not run: {detail}") from exc
+            raise
+
     def chat(
         self,
         messages: List[Dict[str, str]],
@@ -69,23 +84,20 @@ class OllamaClient:
         """
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": ([{"role": "system", "content": system}] if system else []) + messages,
             "stream": False,
             "options": {
                 "temperature": temperature,
                 "num_predict": max_tokens,
             },
         }
-        if system:
-            payload["system"] = system
-
         try:
             resp = requests.post(
                 f"{self.base_url}/api/chat",
                 json=payload,
                 timeout=self.timeout,
             )
-            resp.raise_for_status()
+            self._raise_for_status(resp)
             return resp.json()["message"]["content"].strip()
         except requests.exceptions.Timeout:
             logger.error("Ollama request timed out.")
@@ -108,12 +120,10 @@ class OllamaClient:
         """
         payload = {
             "model": self.model,
-            "messages": messages,
+            "messages": ([{"role": "system", "content": system}] if system else []) + messages,
             "stream": True,
             "options": {"temperature": temperature},
         }
-        if system:
-            payload["system"] = system
 
         with requests.post(
             f"{self.base_url}/api/chat",
@@ -121,7 +131,7 @@ class OllamaClient:
             stream=True,
             timeout=self.timeout,
         ) as resp:
-            resp.raise_for_status()
+            self._raise_for_status(resp)
             for line in resp.iter_lines():
                 if line:
                     chunk = json.loads(line)

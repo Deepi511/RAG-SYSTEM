@@ -43,8 +43,10 @@ class BM25Retriever:
 
     def _save_index(self) -> None:
         self.index_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.index_path, "wb") as f:
+        temp_path = self.index_path.with_suffix(".tmp")
+        with open(temp_path, "wb") as f:
             pickle.dump({"bm25": self.bm25, "documents": self.documents}, f)
+        temp_path.replace(self.index_path)
         logger.debug(f"BM25 index saved to {self.index_path}")
 
     def _load_index(self) -> None:
@@ -123,3 +125,15 @@ class BM25Retriever:
         if self.index_path.exists():
             self.index_path.unlink()
         logger.warning("BM25 index cleared.")
+
+    def delete_source(self, source: str) -> int:
+        """Remove every chunk belonging to a source and rebuild the index."""
+        remaining = [doc for doc in self.documents if doc.source != source]
+        removed = len(self.documents) - len(remaining)
+        if not removed:
+            return 0
+        if remaining:
+            self.index(remaining, append=False)
+        else:
+            self.clear()
+        return removed

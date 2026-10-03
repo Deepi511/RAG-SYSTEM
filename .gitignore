@@ -35,7 +35,11 @@ venv.bak/
 
 # Project Specific
 data/chroma_db/
+data/bm25_index.pkl
+data/bm25_index.tmp
 data/metrics_log.json
+data/auth.sqlite3*
+data/user_indexes/
 data/documents/*
 !data/documents/.gitkeep
 
@@ -43,3 +47,8 @@ data/documents/*
 .vscode/
 .idea/
 .DS_Store
+
+# React frontend and local build tools
+frontend/node_modules/
+frontend/dist/
+.tools/

@@ -92,10 +92,31 @@ class HybridRetriever:
 
     def add_documents(self, documents: List[Document]) -> None:
         """Index documents into both BM25 and vector store."""
-        self.bm25.index(documents, append=True)
         self.vector_store.add_documents(documents)
+        self.bm25.index(documents, append=True)
 
     def index_documents(self, documents: List[Document]) -> None:
         """Full re-index (replaces existing)."""
-        self.bm25.index(documents, append=False)
+        self.vector_store.clear()
         self.vector_store.add_documents(documents)
+        self.bm25.index(documents, append=False)
+
+    def delete_source(self, source: str) -> int:
+        """Delete a source from both indexes."""
+        count = sum(doc.source == source for doc in self.bm25.documents)
+        if count:
+            self.vector_store.delete_source(source)
+            self.bm25.delete_source(source)
+        return count
+
+    def list_sources(self) -> List[dict]:
+        """Return indexed sources and their chunk counts."""
+        sources: Dict[str, dict] = {}
+        for doc in self.bm25.documents:
+            item = sources.setdefault(doc.source, {
+                "source": doc.source,
+                "source_type": doc.source_type,
+                "chunks": 0,
+            })
+            item["chunks"] += 1
+        return sorted(sources.values(), key=lambda item: item["source"].lower())

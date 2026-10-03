@@ -51,7 +51,7 @@ def main():
         ),
     ]
 
-    pipeline = RAGPipeline(evaluate=True)
+    pipeline = RAGPipeline(evaluate=False)
     pipeline.ingest_documents(sample_docs)
 
     questions = [
